@@ -1,25 +1,22 @@
 import { z } from "zod";
 import { sanitizeGenres } from "@/lib/genres";
 import { MOODS } from "@/lib/mood";
-import { pickTracks } from "@/lib/picker";
-import { ReccoBeatsError } from "@/lib/reccobeats";
-import { getSession } from "@/lib/session";
+import { defaultPlaylistName, MAX_PLAYLIST_NAME } from "@/lib/playlist-name";
 import { addItems, createPlaylist, SpotifyError } from "@/lib/spotify";
 
 const BodySchema = z.object({
   mood: z.enum(MOODS),
   genres: z.unknown().optional(),
+  /** The user's chosen name; blank falls back to the suggested name. */
+  name: z.string().max(MAX_PLAYLIST_NAME).optional(),
+  uris: z
+    .array(z.string().regex(/^spotify:track:[A-Za-z0-9]{22}$/))
+    .min(1)
+    .max(50),
 });
 
-const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
+/** Saves already-picked songs to a new private playlist, only when the user asks. */
 export async function POST(request: Request) {
-  // Check sign-in before calling ReccoBeats, so anonymous requests cost nothing.
-  const session = await getSession();
-  if (!session.accessToken) {
-    return Response.json({ error: "Please sign in with Spotify first." }, { status: 401 });
-  }
-
   let json: unknown;
   try {
     json = await request.json();
@@ -32,36 +29,26 @@ export async function POST(request: Request) {
   }
   const { mood } = parsed.data;
   const genres = sanitizeGenres(parsed.data.genres);
+  const uris = [...new Set(parsed.data.uris)];
+
+  const genreText = genres.length ? genres.join(", ") : "mixed genres";
+  const name = parsed.data.name?.trim() || defaultPlaylistName(mood, genres);
+  const description = `A ${mood} playlist (${genreText}), picked from your facial expression. Made with moody-cow.`;
 
   try {
-    const tracks = await pickTracks(mood, genres);
-    if (tracks.length === 0) {
-      return Response.json(
-        { error: "Couldn't find enough songs for that mood. Try again or pick other genres." },
-        { status: 404 },
-      );
-    }
-
-    const genreText = genres.length ? genres.join(", ") : "mixed genres";
-    const name = `${capitalize(mood)} · ${genreText}`;
-    const description = `A ${mood} playlist (${genreText}), picked from your facial expression. Made with moody-cow.`;
-
     const playlist = await createPlaylist(name, description);
-    await addItems(
-      playlist.id,
-      tracks.map((t) => t.uri),
-    );
-
+    await addItems(playlist.id, uris);
     return Response.json({
       playlistId: playlist.id,
+      name,
       url: playlist.external_urls?.spotify ?? `https://open.spotify.com/playlist/${playlist.id}`,
-      added: tracks.length,
+      added: uris.length,
     });
   } catch (error) {
-    if (error instanceof SpotifyError || error instanceof ReccoBeatsError) {
+    if (error instanceof SpotifyError) {
       return Response.json({ error: error.userMessage }, { status: error.status });
     }
     console.error(error);
-    return Response.json({ error: "Something went wrong creating the playlist." }, { status: 500 });
+    return Response.json({ error: "Something went wrong saving the playlist." }, { status: 500 });
   }
 }

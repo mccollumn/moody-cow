@@ -10,7 +10,8 @@ Web app that reads the user's facial expression via the camera, infers the mood 
 - `lib/genre-artists.ts`: our own artist list per genre; `lib/picker.ts`: pulls those artists' tracks from ReccoBeats and picks the ones whose audio features are closest to the mood target
 - `lib/reccobeats.ts`: ReccoBeats client (no key; rate limited, honors Retry-After, caches results)
 - `app/api/auth/*`: Spotify sign-in (Authorization Code flow; tokens in an encrypted iron-session cookie)
-- `app/api/playlist`: takes `{mood, genres}`, picks tracks, creates a private Spotify playlist
+- `app/api/songs`: takes `{mood, genres}` and returns picked tracks; doesn't touch the user's Spotify account
+- `app/api/playlist`: takes `{mood, genres, uris}` and saves them to a new private playlist. Only called when the user clicks save; never create playlists automatically
 - Dev server binds to `127.0.0.1:3000` (`npm run dev`), because Spotify rejects `localhost` redirect URIs
 
 ## ReccoBeats

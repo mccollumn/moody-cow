@@ -2,12 +2,20 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { sanitizeGenres, type Genre } from "@/lib/genres";
-import { classifyMood, MOODS, type MoodReading } from "@/lib/mood";
+import { classifyMood, MOODS, type Mood, type MoodReading } from "@/lib/mood";
+import { defaultPlaylistName, MAX_PLAYLIST_NAME } from "@/lib/playlist-name";
 import { CameraCapture } from "./CameraCapture";
 import { GenrePicker } from "./GenrePicker";
+import { SongPlayer } from "./SongPlayer";
+
+type Track = { uri: string; title: string; artist: string };
+
+/** Songs picked for one capture, plus what they were picked for. */
+type SongPick = { mood: Mood; genres: Genre[]; tracks: Track[] };
 
 type PlaylistResult = {
   playlistId: string;
+  name: string;
   url: string;
   added: number;
 };
@@ -63,9 +71,14 @@ export function MoodApp() {
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const genres = useSyncExternalStore(subscribeGenres, readGenres, () => NO_GENRES);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"songs" | "saving" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mood, setMood] = useState<MoodReading | null>(null);
+  const [songs, setSongs] = useState<SongPick | null>(null);
+  const [playlistName, setPlaylistName] = useState("");
+  // Song shown in the player; playRequest bumps on each click to (re)start it.
+  const [selected, setSelected] = useState<{ uri: string; playRequest: number } | null>(null);
+  const [playingUri, setPlayingUri] = useState<string | null>(null);
   const [playlist, setPlaylist] = useState<PlaylistResult | null>(null);
 
   useEffect(() => {
@@ -87,22 +100,53 @@ export function MoodApp() {
     await fetch("/api/auth/logout", { method: "POST" });
     setSignedIn(false);
     setMood(null);
+    setSongs(null);
     setPlaylist(null);
   }, []);
 
   async function handleCapture(blendshapes: Record<string, number>) {
     setError(null);
+    setSongs(null);
+    setSelected(null);
+    setPlayingUri(null);
     setPlaylist(null);
     // Mood is read on-device; only the mood label is sent to the server.
     const reading = classifyMood(blendshapes);
     setMood(reading);
     try {
-      setBusy(true);
-      setPlaylist(await postJson<PlaylistResult>("/api/playlist", { mood: reading.mood, genres }));
+      setBusy("songs");
+      const { tracks } = await postJson<{ tracks: Track[] }>("/api/songs", {
+        mood: reading.mood,
+        genres,
+      });
+      setSongs({ mood: reading.mood, genres, tracks });
+      setSelected({ uri: tracks[0].uri, playRequest: 0 });
+      setPlaylistName(defaultPlaylistName(reading.mood, genres));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  // Only runs when the user clicks "Save to Spotify playlist".
+  async function saveToPlaylist() {
+    if (!songs) return;
+    setError(null);
+    try {
+      setBusy("saving");
+      setPlaylist(
+        await postJson<PlaylistResult>("/api/playlist", {
+          mood: songs.mood,
+          genres: songs.genres,
+          name: playlistName.trim(),
+          uris: songs.tracks.map((t) => t.uri),
+        }),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -114,8 +158,8 @@ export function MoodApp() {
     return (
       <div className="flex flex-col items-center gap-4 text-center">
         <p className="max-w-md text-zinc-600 dark:text-zinc-400">
-          Show the camera how you feel and get a Spotify playlist to match. Sign in so we can save
-          the playlist to your account.
+          Show the camera how you feel and get songs to match. Sign in with Spotify to start; you
+          can save the songs to a playlist if you like them.
         </p>
         {authError && <p className="text-sm text-red-600">{authError}</p>}
         <a
@@ -142,11 +186,11 @@ export function MoodApp() {
         Your camera feed stays on this device. Only the detected mood is sent, to pick songs.
       </p>
 
-      <CameraCapture disabled={busy} onCapture={handleCapture} />
+      <CameraCapture disabled={busy !== null} onCapture={handleCapture} />
 
-      {busy && (
+      {busy === "songs" && (
         <p className="text-center text-sm text-zinc-500" role="status">
-          Picking songs and building your playlist…
+          Picking songs for your mood…
         </p>
       )}
       {error && <p className="text-center text-sm text-red-600">{error}</p>}
@@ -172,6 +216,93 @@ export function MoodApp() {
         </section>
       )}
 
+      {songs && (
+        <section className="flex flex-col gap-3">
+          <h3 className="font-medium">Songs for your mood</h3>
+          {selected && (
+            <SongPlayer
+              key={songs.tracks[0].uri}
+              uri={selected.uri}
+              playRequest={selected.playRequest}
+              onPlayingChange={setPlayingUri}
+            />
+          )}
+          <p className="text-xs text-zinc-500">
+            Click a song to play it. Full songs need you signed in to Spotify in this browser;
+            otherwise you&apos;ll hear previews.
+          </p>
+          <ol className="flex flex-col text-sm">
+            {songs.tracks.map((t) => {
+              const isSelected = selected?.uri === t.uri;
+              const isPlaying = playingUri === t.uri;
+              return (
+                <li key={t.uri} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() =>
+                      setSelected((prev) => ({
+                        uri: t.uri,
+                        playRequest: (prev?.playRequest ?? 0) + 1,
+                      }))
+                    }
+                    className={`flex flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900 ${
+                      isSelected ? "bg-zinc-100 font-medium dark:bg-zinc-900" : ""
+                    }`}
+                  >
+                    <span aria-hidden className="w-4 text-green-600">
+                      {isPlaying ? "♪" : "▸"}
+                    </span>
+                    <span>
+                      {t.title} <span className="font-normal text-zinc-500">· {t.artist}</span>
+                    </span>
+                  </button>
+                  <a
+                    href={`https://open.spotify.com/track/${t.uri.split(":")[2]}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`Open ${t.title} in Spotify`}
+                    className="px-1 text-zinc-400 hover:text-zinc-600"
+                  >
+                    ↗
+                  </a>
+                </li>
+              );
+            })}
+          </ol>
+
+          {!playlist && (
+            <form
+              className="flex flex-col gap-2 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveToPlaylist();
+              }}
+            >
+              <label htmlFor="playlist-name" className="text-sm font-medium">
+                Playlist name
+              </label>
+              <input
+                id="playlist-name"
+                type="text"
+                value={playlistName}
+                maxLength={MAX_PLAYLIST_NAME}
+                onChange={(e) => setPlaylistName(e.target.value)}
+                disabled={busy !== null}
+                className="rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
+              />
+              <button
+                type="submit"
+                disabled={busy !== null || playlistName.trim() === ""}
+                className="self-start rounded-full border border-green-600 px-5 py-2 text-sm font-medium text-green-700 hover:bg-green-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-green-400 dark:hover:bg-green-950"
+              >
+                {busy === "saving" ? "Saving…" : "Save to Spotify playlist"}
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+
       {playlist && (
         <section className="flex flex-col gap-2">
           {/* Spotify's embed player carries Spotify's logo and attribution. */}
@@ -185,7 +316,7 @@ export function MoodApp() {
             className="rounded-xl"
           />
           <p className="text-sm text-zinc-500">
-            Added {playlist.added} songs.{" "}
+            Saved {playlist.added} songs to &quot;{playlist.name}&quot; (private).{" "}
             <a href={playlist.url} target="_blank" rel="noreferrer" className="underline">
               Open in Spotify
             </a>
