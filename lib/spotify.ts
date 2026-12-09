@@ -27,6 +27,13 @@ let quotaExceeded = false;
 
 function env(name: string): string {
   const value = process.env[name];
+  if (value === "") {
+    // Next.js never overrides an existing variable with .env.local, even an empty one.
+    throw new Error(
+      `${name} is set but empty in the environment that started the server, which overrides ` +
+        `.env.local. Run \`unset ${name}\` (or open a new terminal) and restart the dev server.`,
+    );
+  }
   if (!value) throw new Error(`${name} is not set in .env.local`);
   return value;
 }
